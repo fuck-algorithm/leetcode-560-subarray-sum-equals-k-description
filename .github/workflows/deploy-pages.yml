@@ -39,6 +39,9 @@ jobs:
       - name: Unit coverage
         run: npm run test:coverage
 
+      - name: Learning clarity tests
+        run: npm test -- --runInBand src/utils/stepNarrative.test.ts
+
       - name: Unit tests and coverage
         run: npm run test:unit:coverage
 

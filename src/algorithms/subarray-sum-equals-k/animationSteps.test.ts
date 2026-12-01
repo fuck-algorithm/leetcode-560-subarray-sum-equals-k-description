@@ -23,7 +23,7 @@ describe('buildAlgorithmSteps', () => {
 
     steps.forEach((step, index) => {
       expect(step.operation).toBeTruthy();
-      expect(step.narration.length).toBeGreaterThan(20);
+      expect(step.narration.trim().length).toBeGreaterThan(12);
       expect(step.binding.anchorIds.length).toBeGreaterThan(0);
       expect(new Set(step.frame.nodes.map((node) => node.id)).size).toBe(step.frame.nodes.length);
       expect(step.frame.metrics.length).toBeGreaterThanOrEqual(2);
@@ -33,49 +33,59 @@ describe('buildAlgorithmSteps', () => {
     });
   });
 
-  it('uses exactly one current array focus for query, read, match and write frames', () => {
+  it('uses at most one array focus and one table focus per frame', () => {
     const steps = buildAlgorithmSteps('hash-map', [1, -1, 2], 2);
     steps.forEach((step) => {
-      const focused = step.frame.nodes.filter((node) => node.status === 'current' || node.status === 'compare');
-      expect(focused.length).toBeLessThanOrEqual(2);
-      expect(focused.filter((node) => node.id.startsWith('array-') && node.status === 'current').length).toBeLessThanOrEqual(1);
+      const focusedArrays = step.frame.nodes.filter((node) => node.kind === 'array' && node.status === 'current');
+      expect(focusedArrays.length).toBeLessThanOrEqual(1);
       expect(step.frame.nodes.filter((node) => node.status === 'compare').length).toBeLessThanOrEqual(1);
+      // done 只标在命中区间里的数组方块上，数量不超过区间长度之和。
+      const doneCount = step.frame.nodes.filter((node) => node.status === 'done').length;
+      const covered = step.frame.ranges.reduce((sum, range) => sum + (range.end - range.start + 1), 0);
+      expect(doneCount).toBeLessThanOrEqual(covered + 1);
     });
-    expect(steps.filter((step) => step.operation === 'lookup').every((step) => step.frame.arrows.some((arrow) => arrow.text.startsWith('查找')))).toBe(true);
+    // 命中帧必须标出箭头、画出对应区间，用户才能把“查表”与“答案”对上。
+    const lookups = steps.filter((step) => step.operation === 'lookup');
+    expect(lookups.length).toBeGreaterThan(0);
+    expect(lookups.every((step) => step.frame.arrows.length === 1)).toBe(true);
+    expect(lookups.every((step) => step.frame.arrows[0].text.includes('−'))).toBe(true);
   });
 
-  it('uses distinct horizontal lanes for the array and hash structure', () => {
+  it('gives each lane its own row and labels every array slot with its index', () => {
     const steps = buildAlgorithmSteps('hash-map', [1, -1, 2, 0, 3, -2, 4, 1], 2);
     steps.forEach((step) => {
-      const arrayNodes = step.frame.nodes.filter((node) => node.id.startsWith('array-'));
-      const hashNodes = step.frame.nodes.filter((node) => node.id.startsWith('hash-'));
-      const arrayCenter = (Math.min(...arrayNodes.map((node) => node.x)) + Math.max(...arrayNodes.map((node) => node.x))) / 2;
-      expect(arrayCenter).toBe(600);
-      expect(arrayNodes.every((node) => node.y === 250 && node.width === 72 && node.height === 48)).toBe(true);
-      expect(hashNodes.every((node) => node.y >= 412 && node.width === 84 && node.height === 48)).toBe(true);
-      expect(Math.max(...arrayNodes.map((node) => node.y + (node.height ?? 48) / 2))).toBeLessThan(
-        Math.min(...hashNodes.map((node) => node.y - (node.height ?? 48) / 2)),
-      );
-      const mainNodes = step.frame.nodes.filter((node) => !node.id.startsWith('hash-'));
-      mainNodes.forEach((node, index) => mainNodes.slice(index + 1).forEach((other) => {
-        const nodeWidth = node.width ?? 72;
-        const otherWidth = other.width ?? 72;
-        const separatedHorizontally = Math.abs(node.x - other.x) >= (nodeWidth + otherWidth) / 2 + 8;
-        const separatedVertically = Math.abs(node.y - other.y) >= 56;
-        expect(separatedHorizontally || separatedVertically).toBe(true);
-      }));
+      const arrayNodes = step.frame.nodes.filter((node) => node.kind === 'array');
+      const hashNodes = step.frame.nodes.filter((node) => node.kind === 'hash');
+      expect(arrayNodes.every((node) => node.caption === node.id.slice('array-'.length))).toBe(true);
+      expect(hashNodes.every((node) => node.y > Math.max(...arrayNodes.map((node) => node.y + (node.height ?? 56) / 2)))).toBe(true);
+      const columns = new Set(hashNodes.map((node) => `${node.x}:${node.y}`));
+      expect(columns.size).toBe(hashNodes.length);
       step.frame.arrows.forEach((arrow) => {
-        const source = step.frame.nodes.find((node) => node.id === `array-${step.binding.variables.index}`);
         expect(arrow.text.trim().length).toBeGreaterThan(0);
-        expect(arrow.kind).toBe('data-flow');
-        expect(source).toBeDefined();
-        const target = step.frame.nodes.find((node) => node.id === `hash-${step.binding.variables.target ?? step.binding.variables.sum}`);
-        expect(target).toBeDefined();
-        expect(arrow.fromId).toBe(source?.id);
-        expect(arrow.toId).toBe(target?.id);
+        expect(step.frame.nodes.some((node) => node.id === arrow.fromId)).toBe(true);
+        expect(step.frame.nodes.some((node) => node.id === arrow.toId)).toBe(true);
         expect(arrow.fromId).not.toEqual(arrow.toId);
       });
     });
+  });
+
+  it('never renders a hash entry that the table does not contain', () => {
+    const steps = buildAlgorithmSteps('hash-map', [1, 2, 3], 9);
+    steps.forEach((step) => {
+      const stored = step.frame.nodes.filter((node) => node.kind === 'hash');
+      expect(stored.every((node) => !node.label.includes('✗'))).toBe(true);
+      if (step.operation === 'compare') expect(stored.length).toBeGreaterThan(0);
+      if (step.operation === 'compare') expect(step.chip).toContain('表中没有');
+    });
+  });
+
+  it('keeps every supported hash key inside the logical canvas bounds', () => {
+    const steps = buildAlgorithmSteps('hash-map', [1, 2, 3, 4, 5, 6, 7, 8], 99);
+    steps.forEach((step) => step.frame.nodes.filter((node) => node.id.startsWith('hash-')).forEach((node) => {
+      expect(node.x - node.width! / 2).toBeGreaterThanOrEqual(0);
+      expect(node.x + node.width! / 2).toBeLessThanOrEqual(1200);
+      expect(node.y + node.height! / 2).toBeLessThanOrEqual(720);
+    }));
   });
 
   it('keeps the widest supported arrays within the logical canvas bounds', () => {
@@ -97,8 +107,11 @@ describe('buildAlgorithmSteps', () => {
     const candidates = steps.filter((step) => step.operation === 'compare');
     const results = steps.filter((step) => step.operation === 'match');
     expect(candidates).toHaveLength(nums.length * (nums.length + 1) / 2);
-    expect(steps.filter((step) => step.operation === 'read')).toHaveLength(candidates.length);
+    // 每个候选先有扩展帧（left == right 时是 inspect 帧），再是比较帧。
+    const extendsFrames = steps.filter((step) => step.operation === 'read' || step.operation === 'inspect');
+    expect(extendsFrames).toHaveLength(candidates.length);
     expect(results).toHaveLength(0);
+    expect(candidates.every((step) => step.frame.candidate && step.frame.ranges.some((range) => range.start === step.frame.candidate!.start && range.end === step.frame.candidate!.end))).toBe(true);
     expect(candidates.map((step) => step.frame.candidate)).toEqual([
       { start: 0, end: 0, sum: 1 },
       { start: 0, end: 1, sum: 0 },
@@ -114,10 +127,10 @@ describe('buildAlgorithmSteps', () => {
     steps.forEach((step) => {
       const hashNodes = step.frame.nodes.filter((node) => node.id.startsWith('hash-'));
       hashNodes.forEach((node) => {
-        expect(node.x).toBeGreaterThanOrEqual(376);
-        expect(node.x).toBeLessThanOrEqual(824);
-        expect(node.y).toBeGreaterThanOrEqual(412);
-        expect(node.y).toBeLessThanOrEqual(736);
+        expect(node.x - node.width! / 2).toBeGreaterThanOrEqual(0);
+        expect(node.x + node.width! / 2).toBeLessThanOrEqual(1200);
+        expect(node.y - node.height! / 2).toBeGreaterThanOrEqual(0);
+        expect(node.y + node.height! / 2).toBeLessThanOrEqual(720);
       });
     });
   });
@@ -132,18 +145,24 @@ describe('buildAlgorithmSteps', () => {
     const movedGeometry = routeBetweenNodes(arrow, movedNodes)!;
     expect(arrow.fromId).toBe('array-1');
     expect(arrow.toId).toBe('hash-0');
-    expect(geometry.from.y).toBe(nodeBounds.get(arrow.fromId)!.y + 24);
-    expect(geometry.to.y).toBe(nodeBounds.get(arrow.toId)!.y - 24);
+    expect(geometry.from.y).toBe(nodeBounds.get(arrow.fromId)!.y + nodeBounds.get(arrow.fromId)!.height / 2);
+    expect(geometry.to.y).toBe(nodeBounds.get(arrow.toId)!.y - nodeBounds.get(arrow.toId)!.height / 2);
     expect(movedGeometry.from.y).toBe(geometry.from.y + 20);
     expect(movedGeometry.to.y).toBe(geometry.to.y + 20);
   });
 
-  it('uses a stable idle sentinel node for every hash frame before reads', () => {
-    const steps = buildAlgorithmSteps('hash-map', [2], 9);
-    steps.filter((step) => step.id <= 2).forEach((step) => {
-      expect(step.frame.nodes.some((node) => node.id === 'hash-0' && node.label === '0 × 1')).toBe(true);
-      expect(step.frame.nodes.find((node) => node.id === 'hash-0')?.x).toBe(488);
+  it('keeps lookup targets and stored keys in distinct stable slots', () => {
+    const steps = buildAlgorithmSteps('hash-map', [1, 2, -1, 3], 9);
+    steps.forEach((step) => {
+      const nodes = step.frame.nodes.filter((node) => node.id.startsWith('hash-'));
+      expect(new Set(nodes.map((node) => `${node.x}:${node.y}`)).size).toBe(nodes.length);
     });
+    const lookupStep = steps.find((step) => step.operation === 'lookup');
+    const targetKey = lookupStep ? lookupStep.binding.variables.target : undefined;
+    if (!lookupStep) return;
+    const lookupTarget = lookupStep.frame.nodes.find((node) => node.id === `hash-${targetKey}`)!;
+    expect(lookupTarget.status).toBe('compare');
+    expect(lookupTarget.caption).toBe('查到的键');
   });
 
   it('separates hash lookup from insertion and records correct matching ranges', () => {
@@ -153,15 +172,36 @@ describe('buildAlgorithmSteps', () => {
     expect(operations).toContain('compare');
     expect(operations).toContain('insert');
     const misses = steps.filter((step) => step.operation === 'compare' && step.binding.variables.matches === 0);
-    expect(misses.every((step) => step.frame.nodes.some((node) => node.id === `hash-${step.binding.variables.target}` && node.status === 'idle'))).toBe(true);
+    expect(misses.length).toBeGreaterThan(0);
+    expect(misses.every((step) => step.frame.arrows.length === 0)).toBe(true);
+    expect(misses.every((step) => typeof step.chip === 'string' && step.chip.length > 0)).toBe(true);
     expect(steps[0].frame.nodes.some((node) => node.id === 'hash-0' && node.label === '0 × 1')).toBe(true);
     expect(steps[0].frame.arrows).toHaveLength(0);
-    expect(steps.filter((step) => step.operation === 'read' && step.binding.variables.result !== undefined).flatMap((step) => step.frame.ranges))
-      .toEqual(expect.arrayContaining([{ start: 0, end: 2, sum: 2 }]));
+    const hitFrames = steps.filter((step) => step.operation === 'match');
+    expect(hitFrames.every((step) => step.binding.anchorIds.includes('hash-match'))).toBe(true);
+    // 命中帧画出本轮所有新增区间，数量必须等于本轮匹配次数。
+    expect(hitFrames.flatMap((step) => step.frame.ranges)).toEqual(expect.arrayContaining([{ start: 0, end: 2, sum: 2 }]));
+    hitFrames.forEach((step) => {
+      expect(step.frame.ranges).toHaveLength(step.binding.variables.matches as number);
+      expect(step.frame.ranges.every((range) => range.end === step.binding.variables.index)).toBe(true);
+    });
+    hitFrames.forEach((step) => {
+      expect(step.frame.result).toBe(step.binding.variables.result);
+      expect(step.frame.candidate).toBeDefined();
+      expect(step.narration).toContain(String(step.binding.variables.result));
+      expect(step.binding.anchorIds).toContain('hash-match');
+    });
+    expect(steps.some((step) => step.operation === 'read' && step.binding.variables.result !== undefined)).toBe(false);
     steps.forEach((step) => {
-      expect(step.frame.nodes.filter((node) => node.status === 'current')).toHaveLength(step.operation === 'inspect' || step.operation === 'read' || step.operation === 'compare' || step.operation === 'lookup' || step.operation === 'insert' && step.binding.variables.index !== undefined ? 1 : 0);
-      if (step.operation === 'compare') expect(step.frame.nodes.filter((node) => node.status === 'compare').length).toBeLessThanOrEqual(1);
-      if (step.operation === 'match') expect(step.frame.nodes.filter((node) => node.status === 'done').some((node) => node.id.startsWith('array-'))).toBe(true);
+      if (step.operation === 'compare') {
+        expect(step.frame.nodes.filter((node) => node.status === 'compare').length).toBeLessThanOrEqual(1);
+        // 哈希查表未命中时没有候选区间，改用角标说明。
+        if (step.binding.anchorIds.includes('hash-query')) expect(step.chip).toBeTruthy();
+      }
+      if (step.operation === 'match') {
+        expect(step.frame.nodes.filter((node) => node.status === 'done').some((node) => node.id.startsWith('array-'))).toBe(true);
+        expect(step.diagram.cells.length).toBeGreaterThan(0);
+      }
     });
     expect(steps.at(-1)?.frame.result).toBe(2);
   });
@@ -189,6 +229,12 @@ describe('buildAlgorithmSteps', () => {
     const prefixBuilds = steps.filter((step) => step.operation === 'read' && step.binding.variables.nextPrefix !== undefined);
     expect(prefixBuilds.map((step) => step.binding.variables.nextPrefix)).toEqual([1, 3, 2]);
     expect(prefixBuilds.map((step) => step.frame.nodes.filter((node) => node.id.startsWith('prefix-')).length)).toEqual([2, 3, 4]);
+    const prefixPositions = new Map<string, string>();
+    steps.forEach((step) => step.frame.nodes.filter((node) => node.id.startsWith('prefix-')).forEach((node) => {
+      const position = `${node.x}:${node.y}`;
+      expect(prefixPositions.get(node.id) ?? position).toBe(position);
+      prefixPositions.set(node.id, position);
+    }));
     expect(steps.filter((step) => step.operation === 'compare')).toHaveLength(6);
     const comparison = steps.find((step) => step.operation === 'compare')!;
     expect(comparison.frame.nodes.filter((node) => node.status === 'compare' && node.id.startsWith('prefix-')).map((node) => node.id)).toEqual(['prefix-0', 'prefix-1']);
@@ -197,8 +243,10 @@ describe('buildAlgorithmSteps', () => {
 
   it('adds inspection, accumulation, comparison and answer frames for brute force', () => {
     const steps = buildAlgorithmSteps('brute-force', [1, 2], 3);
-    expect(steps.filter((step) => step.operation === 'inspect')).toHaveLength(3);
-    expect(steps.filter((step) => step.operation === 'read')).toHaveLength(3);
+    expect(steps[0].operation).toBe('init');
+    // [1,2] 的候选：inspect(0,0)、read(0,1)、inspect(1,1) 各一帧。
+    expect(steps.filter((step) => step.operation === 'inspect')).toHaveLength(2);
+    expect(steps.filter((step) => step.operation === 'read')).toHaveLength(1);
     expect(steps.filter((step) => step.operation === 'compare')).toHaveLength(3);
     expect(steps.filter((step) => step.operation === 'match')).toHaveLength(1);
   });

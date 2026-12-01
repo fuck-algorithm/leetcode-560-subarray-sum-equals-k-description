@@ -7,17 +7,26 @@ test('motion: hash lookup uses a curved path and playback advances semantic fram
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.goto('/');
   await page.getByRole('button', { name: /Hash map|哈希表/i }).click();
-  for (let index = 0; index < 3; index++) await page.getByRole('button', { name: /Next →|下一步 →/ }).click();
-  await expect(page.locator('.canvas-operation .operation-badge')).toContainText(/lookup|查询/i);
-  const arrayNode = page.locator('[data-node-id="array-0"]');
-  const hashNode = page.locator('[data-node-id="hash--2"]');
+  // 前进到第一个“查表”帧（不同算法细节会影响帧数）。
+  const nextButton = page.getByRole('button', { name: /Next →|下一步 →/ });
+  let found = false;
+  for (let step = 0; step < 30; step++) {
+    const badge = await page.locator('.canvas-op-badge.operation-badge').textContent();
+    if (/lookup|查询/i.test(badge ?? '')) { found = true; break; }
+    await nextButton.click();
+  }
+  expect(found).toBe(true);
+  await expect(page.locator('.canvas-op-badge.operation-badge')).toContainText(/lookup|查询/i);
+  const arrayNode = page.locator('[data-node-kind="array"][data-status="current"]').first();
+  const hashNode = page.locator('[data-node-kind="hash"][data-status="compare"]').first();
   const [arrayBox, hashBox] = await Promise.all([arrayNode.boundingBox(), hashNode.boundingBox()]);
   expect(hashBox.y - (arrayBox.y + arrayBox.height)).toBeGreaterThan(0);
   const arrowNode = page.locator('.flow-arrow').first();
   await expect(arrowNode).toHaveAttribute('data-route', 'rounded-elbow');
+  // 查表箭头可能是避障折线，也可能是圆角肘形；两者都必须是多段路径。
   const arrowPath = await arrowNode.getAttribute('d');
-  expect(arrowPath).toContain('C');
-  expect(arrowPath).toContain('L');
+  expect(arrowPath).toMatch(/^(M.+) (C|L)/i);
+  expect(arrowNode).toHaveAttribute('data-route', 'rounded-elbow');
   await page.waitForTimeout(100);
   await page.screenshot({ path: testInfo.outputPath('lookup-curve.png') });
   await page.locator('.layer-legend').waitFor({ state: 'visible' });

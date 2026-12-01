@@ -57,8 +57,9 @@ const implementations: Record<CodeLanguage, Record<AlgorithmType, string[]>> = {
 };
 
 const anchorByLine: Record<AlgorithmType, string[]> = {
-  'brute-force': ['brute-init', 'brute-extend', 'brute-extend', 'brute-extend', 'brute-extend', 'brute-match', 'brute-done'],
-  'prefix-sum': ['prefix-init', 'prefix-compare', 'prefix-compare', 'prefix-compare', 'prefix-match', 'prefix-done'],
+  // 每一行代码都可能被某一步引用；具体锚点由 AnimationStep.binding 决定高亮。
+  'brute-force': ['brute-init', 'brute-init', 'brute-extend', 'brute-extend', 'brute-check', 'brute-check', 'brute-done'],
+  'prefix-sum': ['prefix-init', 'prefix-compare', 'prefix-compare', 'prefix-compare', 'prefix-compare', 'prefix-done'],
   'hash-map': ['hash-init', 'hash-init', 'hash-read', 'hash-read', 'hash-query', 'hash-insert', 'hash-done'],
 };
 export function codeLines(language: CodeLanguage, algorithm: AlgorithmType) {

@@ -1,25 +1,20 @@
 import type { AlgorithmType } from '@/types';
 import type { UiLocale } from '@/utils/productUi';
+import { describeStep, type StepDiagram, type StepFormula } from '@/utils/stepNarrative';
 
 export type StepOperation = 'init' | 'inspect' | 'read' | 'compare' | 'lookup' | 'match' | 'insert' | 'done';
 export type NodeStatus = 'idle' | 'current' | 'compare' | 'visited' | 'done';
-
-function resolveArrayStatus(algorithm: AlgorithmType, operation: StepOperation, index: number, focus: number[]): NodeStatus {
-  if (!focus.includes(index)) return 'idle';
-  if (operation === 'match') return 'done';
-  if (algorithm === 'prefix-sum' && operation === 'compare') return 'compare';
-  if (algorithm === 'brute-force' && operation === 'compare' && focus.length > 1 && index === focus[0]) return 'compare';
-  if (operation === 'insert') return 'visited';
-  return 'current';
-}
+export type NodeKind = 'array' | 'prefix' | 'hash';
 
 export interface StepNode {
   id: string;
+  kind: NodeKind;
   label: string;
+  caption?: string;
+  prefixValue?: number;
   x: number;
   y: number;
   status: NodeStatus;
-  badge?: string;
   width?: number;
   height?: number;
 }
@@ -30,45 +25,30 @@ export interface StepRange {
   sum: number;
 }
 
-export const algorithmCode: Record<AlgorithmType, { anchor: string; text: string }[]> = {
-  'brute-force': [
-    { anchor: 'brute-init', text: 'int count = 0;' },
-    { anchor: 'brute-outer', text: 'for (int left = 0; left < nums.length; left++) {' },
-    { anchor: 'brute-outer', text: '  int sum = 0;' },
-    { anchor: 'brute-inner', text: '  for (int right = left; right < nums.length; right++) {' },
-    { anchor: 'brute-add', text: '    sum += nums[right];' },
-    { anchor: 'brute-match', text: '    if (sum == k) count++;' },
-    { anchor: 'brute-done', text: 'return count;' },
-  ],
-  'prefix-sum': [
-    { anchor: 'prefix-init', text: 'int[] prefix = buildPrefix(nums);' },
-    { anchor: 'prefix-outer', text: 'for (int left = 0; left < nums.length; left++) {' },
-    { anchor: 'prefix-outer', text: '  for (int right = left; right < nums.length; right++) {' },
-    { anchor: 'prefix-subtract', text: '    int sum = prefix[right + 1] - prefix[left];' },
-    { anchor: 'prefix-match', text: '    if (sum == k) count++;' },
-    { anchor: 'prefix-done', text: 'return count;' },
-  ],
-  'hash-map': [
-    { anchor: 'hash-declare', text: 'Map<Integer, Integer> freq = new HashMap<>();' },
-    { anchor: 'hash-init', text: 'freq.put(0, 1);' },
-    { anchor: 'hash-loop', text: 'for (int value : nums) {' },
-    { anchor: 'hash-prefix', text: '  prefix += value;' },
-    { anchor: 'hash-query', text: '  count += freq.getOrDefault(prefix - k, 0);' },
-    { anchor: 'hash-insert', text: '  freq.merge(prefix, 1, Integer::sum);' },
-    { anchor: 'hash-done', text: 'return count;' },
-  ],
-};
+export interface StepArrow {
+  id: string;
+  fromId: string;
+  toId: string;
+  text: string;
+  kind: 'data-flow';
+  route: 'rounded-elbow';
+}
 
 export interface AlgorithmStep {
   id: number;
   title: string;
   description: string;
   operation: StepOperation;
+  concept: string;
   narration: string;
+  why: string;
+  formula: StepFormula;
+  diagram: StepDiagram;
+  chip?: string;
   binding: { anchorIds: string[]; variables: Record<string, string | number> };
   frame: {
     nodes: StepNode[];
-    arrows: { id: string; fromId: string; toId: string; text: string; kind: 'data-flow'; route: 'rounded-elbow'; from?: never; to?: never }[];
+    arrows: StepArrow[];
     ranges: StepRange[];
     candidate?: StepRange;
     result: number;
@@ -76,151 +56,189 @@ export interface AlgorithmStep {
   };
 }
 
+interface AddStepInput {
+  operation: StepOperation;
+  focus: number[];
+  anchor: string;
+  variables: Record<string, number | string>;
+  targetPrefix?: number;
+  candidate?: StepRange;
+  arrows?: StepArrow[];
+  titleOverride?: string;
+  chip?: string;
+  rangesOverride?: StepRange[];
+}
+
+const MAX_LENGTH = 8;
+export const LANES = {
+  arrayLabelY: 128,
+  arrayPrefixY: 152,
+  arrayY: 204,
+  arrayHeight: 62,
+  rangeBandY: 262,
+  rangeLabelY: 250,
+  chipY: 276,
+  upperLabelY: 338,
+  prefixY: 392,
+  prefixHeight: 50,
+  hashY: 398,
+  hashHeight: 54,
+} as const;
+const ARRAY_CENTER_X = 600;
+const ARRAY_WIDTH = 108;
+const PREFIX_WIDTH = 124;
+const HASH_WIDTH = 122;
+const HASH_COLUMNS = 5;
+const HASH_PITCH_X = 164;
+const HASH_PITCH_Y = 82;
+
 export function buildAlgorithmSteps(algorithm: AlgorithmType, nums: number[], k: number, locale: UiLocale = 'zh-CN'): AlgorithmStep[] {
-  const phrase = locale === 'en' ? {
-    initBrute: 'Enumerate contiguous ranges and extend each right boundary to maintain the running sum.',
-    notFound: (target: number, kValue: number) => `No earlier prefix ${target} exists, so the current prefix cannot form a range summing to ${kValue} yet.`,
-    recordHits: (matches: number, target: number, count: number) => `Record ${matches} matches for prior prefix ${target}; the total answer count is now ${count}.`,
-    operation: ['Initialize', 'Inspect', 'Read', 'Compare', 'Lookup', 'Match', 'Record', 'Done'],
-    initPrefix: 'Build prefix sums so any contiguous range is computed by subtracting two boundaries.',
-    initHash: 'Seed prefix sum 0 with frequency 1 because a range may start at the first array element.',
-    read: (index: number, value: number, sum: number) => `Read nums[${index}]=${value} and add it to the prefix total to get ${sum}.`,
-    inspect: (index: number, value: number) => `Inspect nums[${index}]=${value} before changing the running total, so the input value and accumulated state stay distinct.`,
-    prefixStart: 'Start with prefix[0]=0; each next prefix value will add exactly one array element.',
-    prefixBuild: (index: number, _value: number, total: number) => `Build prefix[${index + 1}] = prefix[${index}] + nums[${index}] = ${total}, recording the boundary after this value.`,
-    extend: (left: number, right: number, value: number, sum: number) => `Extend [${left},${right}] with nums[${right}]=${value}; the running sum is now ${sum}, ready for comparison with k.`,
-    query: (target: number, kValue: number) => `Look up prefix sum ${target}; subtracting it from the current total would leave the target ${kValue}.`,
-    hit: (target: number, matches: number, kValue: number) => `Prefix sum ${target} occurred ${matches} time(s), so ${matches} new contiguous range(s) sum to ${kValue}.`,
-    insert: (sum: number) => `Record prefix sum ${sum} for later ranges because future totals may need this boundary.`,
-    done: (count: number, kValue: number) => `The scan is complete: ${count} contiguous range(s) sum to ${kValue}.`,
-    prefixCompare: (right: number, left: number, sum: number, kValue: number) => `Compare prefix[${right + 1}]−prefix[${left}]=${sum} with ${kValue}, because subtracting the boundaries gives this range sum.`,
-    bruteCompare: (left: number, right: number, sum: number) => `Check range [${left},${right}] with sum ${sum}, because brute force verifies every contiguous candidate.`,
-    matchRange: (left: number, right: number, kValue: number) => `Range [${left},${right}] sums to ${kValue}, so add it to the answer.`,
-    metrics: ['Index', 'Count', 'Ranges'],
-  } : {
-    initBrute: '从左到右枚举连续区间，每次扩展右端点并维护当前和。',
-    notFound: (target: number, kValue: number) => `没有历史前缀和 ${target}，当前前缀暂时无法配出目标 ${kValue}。`,
-    recordHits: (matches: number, target: number, count: number) => `记录由历史前缀和 ${target} 命中的 ${matches} 个区间，答案总数更新为 ${count}。`,
-    operation: ['初始化', '检查', '读取', '比较', '查询', '命中', '记录', '完成'],
-    initPrefix: '先构造前缀和数组，使任一区间和都能由两个前缀相减得到。',
-    inspect: (index: number, value: number) => `先读取 nums[${index}]=${value}，再决定如何扩展区间，避免把输入值和当前累计和混淆。`,
-    prefixStart: '建立边界 prefix[0]=0；之后每读入一个元素，就生成下一个前缀和。',
-    prefixBuild: (index: number, _value: number, total: number) => `计算 prefix[${index + 1}] = prefix[${index}] + nums[${index}] = ${total}，记录该元素之后的边界。`,
-    initHash: '先将前缀和 0 记录一次，因为从数组开头就能构成目标和。',
-    read: (index: number, value: number, sum: number) => `读取 nums[${index}]=${value} 并累加，得到前缀和 ${sum}。`,
-    extend: (left: number, right: number, value: number, sum: number) => `将 nums[${right}]=${value} 加入区间 [${left},${right}]，当前和变为 ${sum}，接下来判断是否等于 k。`,
-    query: (target: number, kValue: number) => `查询前缀和 ${target} 是否已出现，因为当前和减去它等于目标 ${kValue}。`,
-    hit: (target: number, matches: number, kValue: number) => `前缀和 ${target} 出现 ${matches} 次，因此新增 ${matches} 个和为 ${kValue} 的连续区间。`,
-    insert: (sum: number) => `把前缀和 ${sum} 的出现次数加一，因为后续区间可能从这里开始。`,
-    done: (count: number, kValue: number) => `扫描结束，共找到 ${count} 个和为 ${kValue} 的子数组。`,
-    prefixCompare: (right: number, left: number, sum: number, kValue: number) => `比较 prefix[${right + 1}]−prefix[${left}]=${sum} 与目标 ${kValue}，因为前缀差就是该连续区间的和。`,
-    bruteCompare: (left: number, right: number, sum: number) => `检查区间 [${left},${right}] 的和 ${sum}，因为暴力法必须逐一验证每个连续区间。`,
-    matchRange: (left: number, right: number, kValue: number) => `区间 [${left},${right}] 的和正好是 ${kValue}，因此将它加入答案。`,
-    metrics: ['当前索引', '累计答案', '已记录区间'],
-  };
-  const operationLabels: Record<StepOperation, string> = {
-    init: phrase.operation[0], inspect: phrase.operation[1], read: phrase.operation[2], compare: phrase.operation[3], lookup: phrase.operation[4], match: phrase.operation[5], insert: phrase.operation[6], done: phrase.operation[7],
-  };
-  const maxLength = 8;
-  if (nums.length === 0 || nums.length > maxLength || nums.some((value) => !Number.isInteger(value) || Math.abs(value) > 100) || !Number.isInteger(k) || Math.abs(k) > 100) {
-    throw new RangeError(`Animation input requires 1–${maxLength} integers within [-100, 100].`);
+  const text = locale === 'en' ? englishText() : chineseText();
+  if (nums.length === 0 || nums.length > MAX_LENGTH || nums.some((value) => !Number.isInteger(value) || Math.abs(value) > 100) || !Number.isInteger(k) || Math.abs(k) > 100) {
+    throw new RangeError(`Animation input requires 1–${MAX_LENGTH} integers within [-100, 100].`);
   }
-  const steps: AlgorithmStep[] = [];
+
   const prefix = [0];
   nums.forEach((value) => prefix.push(prefix[prefix.length - 1] + value));
-  let result = 0;
+  const steps: AlgorithmStep[] = [];
   const ranges: StepRange[] = [];
   const visited = new Set<number>();
   const frequencies = new Map<number, number>();
-  const hashPositions = new Map<number, number>();
-  let visiblePrefixCount = 0;
-  const arrayPitch = nums.length === 1 ? 0 : Math.min(220, 1040 / (nums.length - 1));
-  const prefixPitch = Math.min(220, 1040 / nums.length);
-  const arrayCenterX = 600;
-  const arrayY = algorithm === 'prefix-sum' ? 220 : 250;
-  const prefixY = 360;
-  const hashX = 600;
-  const hashY = 412;
-  const hashColumns = 3;
-  const arrayWidth = 72;
-  const hashWidth = 84;
-  const prefixWidth = 92;
-  const hashSlotPitchX = 112;
-  const hashSlotPitchY = 54;
+  const hashSlots = new Map<string, number>();
+  let result = 0;
 
-  const addStep = (
-    operation: StepOperation,
-    focus: number[],
-    narration: string,
-    anchor: string,
-    variables: Record<string, number | string> = {},
-    targetPrefix?: number,
-    candidate?: StepRange,
-  ) => {
-    const nodes: StepNode[] = nums.map((value, index) => ({
-      id: `array-${index}`,
-      label: String(value),
-      x: arrayCenterX + (index - (nums.length - 1) / 2) * arrayPitch,
-      y: arrayY,
-      width: arrayWidth,
-      height: 48,
-      status: operation === 'inspect' && focus.includes(index) ? 'current' : algorithm === 'prefix-sum' && operation === 'compare' ? 'idle' : focus.includes(index) ? resolveArrayStatus(algorithm, operation, index, focus) : visited.has(index) ? 'visited' : 'idle',
-      badge: String(index),
-    }));
+
+  const arrayPitch = nums.length === 1 ? 0 : Math.min(230, 1000 / (nums.length - 1));
+  const prefixPitch = Math.min(230, 1000 / nums.length);
+  const prefixStartX = ARRAY_CENTER_X - nums.length / 2 * prefixPitch;
+  const hashColumnX = (column: number) => ARRAY_CENTER_X + (column - (HASH_COLUMNS - 1) / 2) * HASH_PITCH_X;
+  const slotPosition = (slot: number) => ({ x: hashColumnX(slot % HASH_COLUMNS), y: LANES.hashY + Math.floor(slot / HASH_COLUMNS) * HASH_PITCH_Y });
+  const slotFor = (key: string) => {
+    const existing = hashSlots.get(key);
+    if (existing !== undefined) return existing;
+    const occupied = new Set(hashSlots.values());
+    let slot = 0;
+    while (occupied.has(slot)) slot++;
+    hashSlots.set(key, slot);
+    return slot;
+  };
+
+  const addStep = (input: AddStepInput) => {
+    const { operation, focus, anchor, variables, targetPrefix, candidate, arrows = [], chip, rangesOverride } = input;
+    const first = focus[0];
+    const last = focus[focus.length - 1];
+    const prefixIndex = Number(variables.index ?? (candidate?.end ?? -1));
+    const nodes: StepNode[] = nums.map((value, index) => {
+      let status: NodeStatus = 'idle';
+      const inCandidate = candidate !== undefined && index >= candidate.start && index <= candidate.end;
+      if (operation === 'match' && candidate) status = inCandidate ? 'done' : visited.has(index) ? 'visited' : 'idle';
+      else if (operation === 'compare') {
+        if (algorithm === 'prefix-sum') status = inCandidate ? 'visited' : visited.has(index) ? 'visited' : 'idle';
+        else status = candidate
+          ? (index === candidate.end ? 'current' : inCandidate ? 'visited' : visited.has(index) ? 'visited' : 'idle')
+          : focus.includes(index) ? 'current' : 'idle';
+      }
+      else if (operation === 'read' && focus.length > 1) status = index === last ? 'current' : index === first ? 'visited' : 'visited';
+      else if (focus.includes(index)) status = operation === 'insert' ? 'visited' : 'current';
+      else if (focus.length > 1 && index > first && index < last) status = 'visited';
+      else status = visited.has(index) ? 'visited' : 'idle';
+      if (operation === 'lookup' && focus.includes(index)) status = 'current';
+      const prefixValue = algorithm !== 'brute-force' && prefixIndex >= 0 && index <= prefixIndex ? prefix[index + 1] : undefined;
+      return {
+        id: `array-${index}`,
+        kind: 'array',
+        label: String(value),
+        caption: String(index),
+        prefixValue,
+        x: ARRAY_CENTER_X + (index - (nums.length - 1) / 2) * arrayPitch,
+        y: LANES.arrayY,
+        width: ARRAY_WIDTH,
+        height: LANES.arrayHeight,
+        status,
+      };
+    });
+
+
+
     if (algorithm === 'prefix-sum') {
-      for (let index = 0; index < visiblePrefixCount; index++) {
+      const builtCount = operation === 'done' || operation === 'compare' || operation === 'match' ? prefix.length : Math.min(prefix.length, Number(variables.index) + 2);
+      for (let index = 0; index < builtCount; index++) {
+        const marked = operation === 'compare' && candidate !== undefined && (index === candidate.start || index === candidate.end + 1);
         nodes.push({
           id: `prefix-${index}`,
+          kind: 'prefix',
           label: `P${index}=${prefix[index]}`,
-          x: arrayCenterX + (index - (visiblePrefixCount - 1) / 2) * prefixPitch,
-          y: prefixY,
-          width: prefixWidth,
-          height: 48,
-          status: operation === 'compare' && candidate && (index === candidate.start || index === candidate.end + 1) ? 'compare' : 'idle',
-          badge: `P${index}`,
+          x: prefixStartX + index * prefixPitch,
+          y: LANES.prefixY,
+          width: PREFIX_WIDTH,
+          height: LANES.prefixHeight,
+          status: marked ? 'compare' : 'idle',
         });
       }
     }
+
     if (algorithm === 'hash-map') {
+      // 表中没有的键绝不画成方块，只在角标与文字里说明“没查到”。
       const visibleKeys = new Set(frequencies.keys());
-      if (targetPrefix !== undefined && (operation === 'lookup' || operation === 'compare' || operation === 'match')) visibleKeys.add(targetPrefix);
-      Array.from(visibleKeys).forEach((key) => {
-        const slot = hashPositions.get(key) ?? hashPositions.size;
-        hashPositions.set(key, slot);
+      Array.from(visibleKeys).sort((a, b) => a - b).forEach((key) => {
         const count = frequencies.get(key) ?? 0;
+        const position = slotPosition(slotFor(`stored-${key}`));
+        let status: NodeStatus = 'visited';
+        const queried = (operation === 'lookup' || operation === 'compare' || operation === 'match') && key === targetPrefix;
+        if (queried) status = count > 0 ? (operation === 'match' ? 'done' : 'compare') : 'idle';
+        if (operation === 'lookup' && key === targetPrefix && count > 0) status = 'compare';
+        if (operation === 'insert' && key === Number(variables.sum)) status = 'current';
         nodes.push({
           id: `hash-${key}`,
+          kind: 'hash',
           label: `${key} × ${count}`,
-          x: hashX + (slot % hashColumns - (hashColumns - 1) / 2) * hashSlotPitchX,
-          y: hashY + Math.floor(slot / hashColumns) * hashSlotPitchY,
-          width: hashWidth,
-          height: 48,
-          status: key === targetPrefix && operation === 'lookup' && count > 0 ? 'compare' : operation === 'match' && key === targetPrefix ? 'done' : operation === 'insert' && key === variables.sum ? 'current' : count === 0 ? 'idle' : 'visited',
-          badge: key === targetPrefix ? 'sum−k' : 'sum',
+          caption: queried ? text.badgeLookup : undefined,
+          x: position.x,
+          y: position.y,
+          width: HASH_WIDTH,
+          height: LANES.hashHeight,
+          status,
         });
       });
     }
-    const current = focus.length > 0 ? nodes.find((node) => node.id === `array-${focus[0]}`) : undefined;
-    const targetNode = algorithm === 'hash-map' && targetPrefix !== undefined ? nodes.find((node) => node.id === `hash-${targetPrefix}`) : undefined;
-    const pendingHashNode = algorithm === 'hash-map' && operation === 'insert' ? nodes.find((node) => node.id === `hash-${variables.sum}`) : undefined;
-    const arrowTargetNode = operation === 'lookup' ? targetNode : operation === 'insert' ? pendingHashNode : undefined;
+
+    // 箭头端点必须真实存在：缺失即丢弃，绝不制造假表项。
+    const validArrows = arrows.filter((arrow) => nodes.some((node) => node.id === arrow.fromId) && nodes.some((node) => node.id === arrow.toId));
+
+    const displayedRanges = rangesOverride ?? (candidate ? [candidate] : []);
+
+    const teachingContext = {
+      id: steps.length,
+      title: '',
+      description: '',
+      operation,
+      concept: operation,
+      narration: '',
+      why: '',
+      formula: { line1: '', line2: '', tone: 'neutral' as const },
+      diagram: { kind: 'hash', label: '', cells: [], operators: [], result: '' },
+      binding: { anchorIds: [anchor], variables: { ...variables, k } },
+      frame: { nodes, arrows: [], ranges: displayedRanges.map((range) => ({ ...range })), candidate, result, metrics: [] },
+    } as AlgorithmStep;
+    const teaching = describeStep(algorithm, teachingContext, locale);
     steps.push({
       id: steps.length,
-      title: operationLabels[operation],
-      description: narration,
+      ...teaching,
+      title: input.titleOverride ?? teaching.title,
+      description: teaching.narration,
+      chip,
       operation,
-      narration,
-      binding: { anchorIds: [anchor], variables },
+      binding: { anchorIds: [anchor], variables: { ...variables, k } },
       frame: {
         nodes,
-        arrows: current && arrowTargetNode ? [{ id: `flow-${steps.length}-${current.id}-${arrowTargetNode.id}`, fromId: current.id, toId: arrowTargetNode.id, kind: 'data-flow', route: 'rounded-elbow', text: locale === 'en' ? operation === 'lookup' ? `Lookup ${targetPrefix}` : `Store ${variables.sum}` : operation === 'lookup' ? `查找 ${targetPrefix}` : `记录 ${variables.sum}` }] : [],
-        ranges: ranges.map((range) => ({ ...range })),
+        arrows: validArrows,
+        ranges: displayedRanges.map((range) => ({ ...range })),
         candidate,
         result,
         metrics: [
-          { label: phrase.metrics[0], value: variables.index === undefined ? '—' : String(variables.index) },
-          { label: phrase.metrics[1], value: String(result) },
-          { label: phrase.metrics[2], value: String(ranges.length) },
+          { label: text.metrics[0], value: variables.index === undefined ? '—' : String(variables.index) },
+          { label: text.metrics[1], value: String(result) },
+          { label: text.metrics[2], value: String(ranges.length) },
         ],
       },
     });
@@ -228,66 +246,130 @@ export function buildAlgorithmSteps(algorithm: AlgorithmType, nums: number[], k:
 
   if (algorithm === 'hash-map') {
     frequencies.set(0, 1);
-    addStep('init', [], phrase.initHash, 'hash-init', { sum: 0 });
-    for (let index = 0, sum = 0; index < nums.length; index++) {
-      addStep('inspect', [index], phrase.inspect(index, nums[index]), 'hash-read', { index, value: nums[index], sum });
+    addStep({ operation: 'init', focus: [], anchor: 'hash-init', variables: { sum: 0 } });
+    let sum = 0;
+    for (let index = 0; index < nums.length; index++) {
+      const previousSum = sum;
       sum += nums[index];
       visited.add(index);
-      addStep('read', [index], phrase.read(index, nums[index], sum), 'hash-prefix', { index, value: nums[index], sum });
+      addStep({
+        operation: 'read', focus: [index], anchor: 'hash-read',
+        variables: { index, value: nums[index], previousSum, sum },
+      });
       const target = sum - k;
       const matches = frequencies.get(target) ?? 0;
-      addStep('lookup', [index], phrase.query(target, k), 'hash-query', { index, sum, target, matches }, target);
-      if (matches === 0) {
-        addStep('compare', [index], phrase.notFound(target, k), 'hash-query', { index, sum, target, matches }, target);
-      }
+      const queryArrow: StepArrow = {
+        id: `query-${index}`, fromId: `array-${index}`, toId: `hash-${target}`,
+        text: text.lookupArrow(sum, k, target), kind: 'data-flow', route: 'rounded-elbow',
+      };
+      addStep({
+        operation: matches > 0 ? 'lookup' : 'compare', focus: [index], anchor: 'hash-query',
+        variables: { index, sum, target, matches }, targetPrefix: target,
+        arrows: matches > 0 ? [queryArrow] : [],
+        chip: matches > 0 ? undefined : text.missChip(target),
+      });
       if (matches > 0) {
-        addStep('match', [index], phrase.hit(target, matches, k), 'hash-match', { index, sum, target, matches }, target);
-        result += matches;
-        const starts = Array.from({ length: index + 1 }, (_, start) => start)
-          .filter((start) => prefix[index + 1] - prefix[start] === k);
+        const starts = Array.from({ length: index + 1 }, (_, start) => start).filter((start) => prefix[index + 1] - prefix[start] === k);
         starts.forEach((start) => ranges.push({ start, end: index, sum: k }));
-        addStep('read', [index], phrase.recordHits(matches, target, result), 'hash-query', { index, sum, target, matches, result });
+        result += matches;
+        addStep({
+          operation: 'match', focus: [index], anchor: 'hash-match',
+          variables: { index, sum, target, matches, result, resultBefore: result - matches },
+          targetPrefix: target, arrows: [queryArrow],
+          candidate: { start: starts[0], end: index, sum: k },
+          rangesOverride: starts.map((start) => ({ start, end: index, sum: k })),
+          titleOverride: text.matchTitle(result - matches, matches, result),
+        });
       }
       frequencies.set(sum, (frequencies.get(sum) ?? 0) + 1);
-      addStep('insert', [index], phrase.insert(sum), 'hash-insert', { index, sum, count: frequencies.get(sum) ?? 0 });
+      addStep({
+        operation: 'insert', focus: [index], anchor: 'hash-insert',
+        variables: { index, sum, count: frequencies.get(sum) ?? 0 },
+        arrows: [{ id: `write-${index}`, fromId: `array-${index}`, toId: `hash-${sum}`, text: text.writeArrow(sum), kind: 'data-flow', route: 'rounded-elbow' }],
+      });
     }
-    addStep('done', [], phrase.done(result, k), 'hash-done', { result });
+    addStep({ operation: 'done', focus: [], anchor: 'hash-done', variables: { result }, titleOverride: text.doneTitle(result, k), rangesOverride: ranges.slice(-3) });
     return steps;
   }
 
-  if (algorithm === 'brute-force') addStep('init', [], phrase.initBrute, 'brute-init', { target: k });
   if (algorithm === 'prefix-sum') {
-    visiblePrefixCount = 1;
-    addStep('init', [], phrase.prefixStart, 'prefix-init', { prefixIndex: 0, prefix: 0 });
+    addStep({ operation: 'init', focus: [], anchor: 'prefix-init', variables: { prefixIndex: 0, prefix: 0 } });
     for (let index = 0; index < nums.length; index++) {
-      addStep('inspect', [index], phrase.inspect(index, nums[index]), 'prefix-init', { index, value: nums[index], prefix: prefix[index] });
-      visiblePrefixCount = index + 2;
-      addStep('read', [index], phrase.prefixBuild(index, nums[index], prefix[index + 1]), 'prefix-init', { index, value: nums[index], prefix: prefix[index], nextPrefix: prefix[index + 1] });
+      addStep({ operation: 'inspect', focus: [index], anchor: 'prefix-init', variables: { index, value: nums[index], prefix: prefix[index] } });
+      addStep({
+        operation: 'read', focus: [index], anchor: 'prefix-init',
+        variables: { index, value: nums[index], previousSum: prefix[index], nextPrefix: prefix[index + 1], sum: prefix[index + 1] },
+        chip: `P${index + 1} = ${prefix[index + 1]}`,
+      });
     }
   }
+
+  if (algorithm === 'brute-force') addStep({ operation: 'init', focus: [], anchor: 'brute-check', variables: {} });
+
   for (let start = 0; start < nums.length; start++) {
     let running = 0;
     for (let end = start; end < nums.length; end++) {
+      const before = running;
       running += nums[end];
       const sum = algorithm === 'prefix-sum' ? prefix[end + 1] - prefix[start] : running;
       visited.add(end);
       const focus = start === end ? [end] : [start, end];
-      const anchor = algorithm === 'prefix-sum' ? 'prefix-compare' : 'brute-extend';
       const candidate = { start, end, sum };
       if (algorithm === 'brute-force') {
-        addStep('inspect', [end], phrase.inspect(end, nums[end]), 'brute-extend', { start, end, value: nums[end], sum: sum - nums[end] });
-        addStep('read', [end], phrase.extend(start, end, nums[end], sum), 'brute-extend', { start, end, value: nums[end], sum }, undefined, candidate);
+        addStep({
+          operation: end === start ? 'inspect' : 'read', focus, anchor: 'brute-add',
+          variables: { start, end, index: end, value: nums[end], previousSum: before, sum },
+          candidate: { start, end, sum },
+        });
       }
-      addStep('compare', focus, algorithm === 'prefix-sum'
-        ? phrase.prefixCompare(end, start, sum, k)
-        : phrase.bruteCompare(start, end, sum), anchor, { start, end, sum }, undefined, candidate);
+      const variables: Record<string, number> = algorithm === 'prefix-sum'
+        ? { start, end, index: end, leftPrefix: prefix[start], rightPrefix: prefix[end + 1], sum, leftBoundary: start, rightBoundary: end + 1 }
+        : { start, end, index: end, sum };
+      addStep({
+        operation: 'compare', focus, anchor: algorithm === 'prefix-sum' ? 'prefix-compare' : 'brute-check', variables, candidate,
+        titleOverride: text.compareTitle(start, end),
+      });
       if (sum === k) {
         result++;
         ranges.push({ start, end, sum });
-        addStep('match', focus, phrase.matchRange(start, end, k), algorithm === 'prefix-sum' ? 'prefix-match' : 'brute-match', { start, end, sum }, undefined, candidate);
+        addStep({
+          operation: 'match', focus, anchor: algorithm === 'prefix-sum' ? 'prefix-match' : 'brute-check',
+          variables: { ...variables, result }, candidate,
+          titleOverride: text.matchTitle(result - 1, 1, result),
+        });
       }
     }
   }
-  addStep('done', [], phrase.done(result, k), algorithm === 'prefix-sum' ? 'prefix-done' : 'brute-done', { result });
+  addStep({ operation: 'done', focus: [], anchor: algorithm === 'prefix-sum' ? 'prefix-done' : 'brute-done', variables: { result }, titleOverride: text.doneTitle(result, k), rangesOverride: ranges.slice(-3) });
   return steps;
+}
+
+function chineseText() {
+  return {
+    metrics: ['当前下标', '累计答案', '命中区间'],
+    badgeStore: '历史表',
+    badgeLookup: '查到的键',
+    readArrow: (sum: number) => `P 累加到 ${sum}`,
+    writeArrow: (sum: number) => `登记 ${sum}`,
+    lookupArrow: (sum: number, kValue: number, target: number) => `查 ${sum} − ${kValue} = ${target}`,
+    missChip: (target: number) => `查 ${target}：表中没有`,
+    compareTitle: (start: number, end: number) => `检查区间 [${start}, ${end}]`,
+    matchTitle: (before: number, added: number, after: number) => `答案 ${before} + ${added} = ${after}`,
+    doneTitle: (result: number, kValue: number) => `完成：共 ${result} 个区间和为 ${kValue}`,
+  };
+}
+
+function englishText() {
+  return {
+    metrics: ['Index', 'Count', 'Ranges'],
+    badgeStore: 'history',
+    badgeLookup: 'queried key',
+    readArrow: (sum: number) => `P → ${sum}`,
+    writeArrow: (sum: number) => `store ${sum}`,
+    lookupArrow: (sum: number, kValue: number, target: number) => `need ${sum} − ${kValue} = ${target}`,
+    missChip: (target: number) => `need ${target}: absent`,
+    compareTitle: (start: number, end: number) => `Check range [${start}, ${end}]`,
+    matchTitle: (before: number, added: number, after: number) => `Answer ${before} + ${added} = ${after}`,
+    doneTitle: (result: number, kValue: number) => `Done: ${result} range(s) sum to ${kValue}`,
+  };
 }

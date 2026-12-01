@@ -20,6 +20,7 @@ module.exports = {
     'src/utils/motion.ts',
     'src/utils/productUi.ts',
     'src/utils/starCount.ts',
+    'src/utils/stepNarrative.ts',
     'src/utils/validateInput.ts',
   ],
   coverageThreshold: {

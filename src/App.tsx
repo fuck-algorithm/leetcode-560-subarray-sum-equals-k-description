@@ -113,8 +113,6 @@ const App: React.FC = () => {
   const togglePlay = () => dispatch(isPlaying || activeIndex >= steps.length - 1 ? pauseAnimation() : startAnimation());
   const visibleCode = codeLines(codeLanguage, currentAlgorithm);
   const currentCodeLine = visibleCode.findIndex((line) => step.binding.anchorIds.includes(line.anchor));
-  const currentStepUsesMatch = step.operation === 'match';
-  const watchLabels = locale === 'en' ? { index: 'Index', result: 'Count', ranges: 'Matched ranges', current: 'Current', compare: 'Lookup / compare', visited: 'Visited', done: 'Answer', idle: 'Idle / absent' } : { index: '索引', result: '计数', ranges: '命中区间', current: '当前', compare: '查询 / 比较', visited: '已访问', done: '答案', idle: '未处理 / 不存在' };
   const localeOptions: SelectOption<UiLocale>[] = [{ value: 'en', label: 'EN' }, { value: 'zh-CN', label: '简中' }];
   const codeOptions: SelectOption<CodeLanguage>[] = CODE_LANGUAGES.map((language) => ({ value: language, label: CODE_LANGUAGE_LABEL[language] }));
   const speedOptions: SelectOption<number>[] = [{ value: 0.5, label: '0.5×' }, { value: 1, label: '1×' }, { value: 2, label: '2×' }, { value: 3, label: '3×' }];
@@ -143,11 +141,10 @@ const App: React.FC = () => {
     <div className="input-entry"><label htmlFor="nums-input">{text.input}</label><input id="nums-input" value={inputDraft} onChange={(event) => setInputDraft(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter') submitInput(event.currentTarget.value); }} /><button onClick={sample}>{text.sample}</button><button onClick={random}>{text.random}</button>{inputError && <small role="alert" className="input-error">{inputError}</small>}{storageWarning && <small className="input-warning">{storageWarning}</small>}</div>
     <section className="workspace">
       <article className="canvas-card">
-        <div className="canvas-heading"><strong>{text.canvas}</strong><span data-testid="step-counter">{activeIndex + 1} / {steps.length}{currentStepUsesMatch ? ` · ${text.answer}` : ''}</span><span>{text.complexity}: {COMPLEXITY_INFO[currentAlgorithm].time} · {COMPLEXITY_INFO[currentAlgorithm].space}</span></div>
-        <AlgorithmCanvas step={step} reducedMotion={reducedMotion} speed={playbackSpeed} />
-        <div className="canvas-operation" aria-hidden="true"><strong>{step.operation === 'lookup' ? '查找目标前缀和' : step.operation === 'compare' ? '确认未命中' : step.operation === 'insert' ? '记录当前前缀和' : step.operation === 'match' ? '匹配子数组' : step.operation === 'read' ? '读取并更新前缀和' : step.operation === 'inspect' ? '读取当前数组值' : step.operation === 'done' ? '扫描完成' : step.title}</strong><span className="operation-badge" data-operation={step.operation}>{step.operation}</span></div>
+        <div className="canvas-heading"><strong>{text.canvas}</strong><span className="canvas-target">{text.target} = {inputData.k}</span><span className="canvas-op-badge operation-badge" data-operation={step.operation}>{step.operation}</span><span data-testid="step-counter">{activeIndex + 1} / {steps.length}{step.operation === 'match' ? ` · ${locale === 'en' ? 'answer +1' : '答案 +1'}` : ''}</span><span>{text.complexity}: {COMPLEXITY_INFO[currentAlgorithm].time} · {COMPLEXITY_INFO[currentAlgorithm].space}</span></div>
+        <AlgorithmCanvas step={step} reducedMotion={reducedMotion} speed={playbackSpeed} locale={locale} />
         <div className="structure-status" aria-live="polite">{locale === 'en' ? `${currentArrayCount} current array focus${currentArrayCount === 1 ? '' : 'es'}` : `数组当前焦点：${currentArrayCount}`}</div>
-        <StepExplanation step={step} current={activeIndex} total={steps.length} algorithmName={name[currentAlgorithm]} labels={watchLabels} />
+        <StepExplanation step={step} diagram={step.diagram} algorithmName={name[currentAlgorithm]} locale={locale} />
       </article>
       <aside className="code-panel">
         <div className="code-title"><span>{text.code}</span><CustomSelect label={text.codeLanguage} value={codeLanguage} options={codeOptions} onChange={setCodeLanguage} /></div>
